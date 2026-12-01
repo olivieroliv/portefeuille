@@ -1415,7 +1415,8 @@ const Cst_CapturesCompletes = 40;   // au-delà, une capture ne garde que ses to
 const Etat_Vide = () => ({ captures: [], releve: null, corrections: {}, theme: 'auto', reglages: {}, indicateurs: {}, corrSymboles: {}, analyses: [],
   bourso: { captures: [], mouvements: [] } });
 let Var_Etat = Etat_Vide();
-try { const s = localStorage.getItem(Cst_Cle); if (s) Var_Etat = Object.assign(Etat_Vide(), JSON.parse(s)); } catch (e) { /* stockage indisponible */ }
+let Var_EtatLu = null;   // l'état enregistré, tel que cette page l'a lu ou écrit en dernier (voir Fn_RelireEtat)
+try { const s = localStorage.getItem(Cst_Cle); if (s) { Var_Etat = Object.assign(Etat_Vide(), JSON.parse(s)); Var_EtatLu = s; } } catch (e) { /* stockage indisponible */ }
 /* COPIE SUR GITHUB : avec la clé d'accès, l'état (sauf le thème, propre à chaque appareil) est aussi gardé dans le dépôt privé,
    branche « etat » (fichier etat.json). Chaque appareil y relit ce que les autres ont changé : Smart ouvert sur un autre
    téléphone est à jour sans rien transférer. Voir Fn_SyncEtat. */
@@ -1425,6 +1426,19 @@ let Var_Sync = { enCours: false, encore: false, essais: 0, minuteur: null, erreu
 const $ = id => document.getElementById(id);
 const Fn_Esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+/* PLUSIEURS ONGLETS (demande de l'utilisateur, 30/11/2026) : la macro de capture ouvre Smart dans un NOUVEL onglet de Chrome à chaque
+   fois ; un ancien onglet gardait en mémoire l'état de son ouverture, l'affichait, et pouvait même le renvoyer sur GitHub à la place
+   du bon. Toute page de Smart relit donc l'état enregistré dès qu'un autre onglet l'a changé (évènement « storage »), quand elle
+   revient à l'écran, et avant chaque copie vers GitHub. Chaque changement étant enregistré aussitôt, l'état enregistré plus récent
+   que celui de la page est toujours le bon. */
+function Fn_RelireEtat() {
+  let s = null;
+  try { s = localStorage.getItem(Cst_Cle); } catch (e) { return false; }
+  if (!s || s === Var_EtatLu) return false;
+  try { Var_Etat = Object.assign(Etat_Vide(), JSON.parse(s)); } catch (e) { return false; }
+  Var_EtatLu = s; Var_Memo = {}; Fn_Rendre();
+  return true;
+}
 /* SAUVEGARDE. Un stockage plein ne doit jamais perdre une capture en silence : on
    allège d'abord les plus anciennes (elles gardent leurs totaux, seuls utilisés par
    la courbe), puis on prévient si cela ne suffit pas. */
@@ -1437,7 +1451,7 @@ function Fn_Alleger(garder) {
 function Fn_Sauver() {
   Fn_Alleger(Cst_CapturesCompletes);
   for (const garder of [Cst_CapturesCompletes, 10, 2]) {
-    try { localStorage.setItem(Cst_Cle, JSON.stringify(Var_Etat)); $('alerte-stockage').innerHTML = ''; Fn_PlanifierSync(); return true; }
+    try { const s = JSON.stringify(Var_Etat); localStorage.setItem(Cst_Cle, s); Var_EtatLu = s; $('alerte-stockage').innerHTML = ''; Fn_PlanifierSync(); return true; }
     catch (e) { Fn_Alleger(garder); }
   }
   $('alerte-stockage').innerHTML = '<div class="note note-crit"><b>Enregistrement impossible</b> : le stockage du navigateur est plein ou bloqué. '
@@ -2564,6 +2578,7 @@ function Fn_FusionEtat(L, R) {
 }
 async function Fn_SyncEtat() {
   if (!Lire_Local(Cst_CleJeton)) return;
+  Fn_RelireEtat();   // un autre onglet de Smart a pu changer l'état : ne jamais renvoyer un état périmé
   if (Var_Sync.enCours) { Var_Sync.encore = true; return; }
   Var_Sync.enCours = true; Var_Sync.encore = false;
   const json = async r => { if (!r) throw new Error('dépôt introuvable'); return r.json(); };
@@ -2657,7 +2672,9 @@ async function Fn_ChargerCours(forcer) {
     const b = await Fn_Gh('branches/donnees');
     if (!b) { Var_Cours.erreur = Var_Cours.erreur || 'le robot n’a pas encore publié de cours (il tourne quelques minutes après l’envoi de la liste)'; return; }
     const sha = (await b.json()).commit.sha;
-    if (sha !== Var_Cours.sha || forcer) {
+    const cache = sha !== Var_Cours.sha && !forcer ? await Fn_IdbLire('cours') : null;
+    if (cache && cache.sha === sha) Object.assign(Var_Cours, cache);   // déjà téléchargés par un autre onglet de Smart
+    else if (sha !== Var_Cours.sha || forcer) {
       const index = await Fn_GhFichier('index.json', sha);
       const series = {}, minute = {}, ent = index.series || [];
       for (let i = 0; i < ent.length; i += 4) {
@@ -3972,13 +3989,17 @@ function Fn_RendreAnalyse() {
    robot a publié de nouveaux cours (une seule petite demande) et ne recharge que dans ce cas. Ainsi un onglet resté ouvert depuis
    l'après-midi montre les clôtures du soir, et un passage lancé avec le widget Smart-Cours apparaît sans recharger la page. */
 async function Fn_SuivreCours() {
-  if (document.hidden || !Lire_Local(Cst_CleJeton)) return;
+  if (document.hidden) return;
+  Fn_RelireEtat();   // revenue à l'écran : ce qu'un autre onglet de Smart a reçu entre-temps
+  if (!Lire_Local(Cst_CleJeton)) return;
   Fn_SyncEtat();   // l'état changé sur un autre appareil (même petite demande à GitHub)
   if (Var_Cours.enCours) return;
   try { const b = await Fn_Gh('branches/donnees'); if (b && (await b.json()).commit.sha !== Var_Cours.sha) Fn_ChargerCours(false); }
   catch (e) { /* réseau coupé : on réessaie au tour suivant */ }
 }
 document.addEventListener('visibilitychange', Fn_SuivreCours);
+window.addEventListener('storage', e => { if (e.key === Cst_Cle) Fn_RelireEtat(); });
+window.addEventListener('pageshow', e => { if (e.persisted) Fn_SuivreCours(); });   // page reprise telle quelle par Chrome (retour arrière)
 setInterval(Fn_SuivreCours, 120000);
 
 /* AIDE REPLIÉE : un « ? » en haut à droite de chaque carte qui a des explications (textes gris) ou des encadrés verts et jaunes ;
