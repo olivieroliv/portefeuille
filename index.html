@@ -1486,7 +1486,7 @@ const Fn_MouvementsBourso = () => Fn_HistoBourso().mouvements;
 function Fn_Compte() {
   const d = !!Fn_DerniereDegiro() || Fn_MouvementsDegiro().length > 0, b = !!Fn_DerniereBourso();
   if (!b) return 'D'; if (!d) return 'B';
-  const v = (Var_Etat.reglages || {}).compte;
+  const v = Lire_Local(Cst_CleCompte);
   return v === 'D' || v === 'B' ? v : 'DB';
 }
 // Sans les relevés Bourso, l'historique d'une vue avec Bourso serait faux (versements, achats d'avant la capture inconnus).
@@ -2422,7 +2422,7 @@ function Fn_RendreAlertes() {
     Var_Etat.coursIgnores = [...new Set((Var_Etat.coursIgnores || []).concat(l.dataset.ignorer.split(',')))]; Fn_Sauver(); Fn_Rendre(); }; });
 }
 /* CHOIX DU COMPTE, en haut de la page (dès qu'une capture Bourso existe) : DEGIRO · Bourso · Les deux. Il vaut pour tous
-   les onglets ; il est gardé. Tant que l'historique Bourso manque, une ligne dit ce qui ne compte encore que DEGIRO. */
+   les onglets ; il est gardé sur cet appareil (Cst_CleCompte). Tant que l'historique Bourso manque, une ligne dit ce qui ne compte encore que DEGIRO. */
 function Fn_RendreCompte() {
   const zone = $('b-compte'), note = $('compte-note'), avecB = !!Fn_DerniereBourso();
   zone.classList.toggle('cache', !avecB);
@@ -2430,7 +2430,7 @@ function Fn_RendreCompte() {
   const v = Fn_Compte();
   zone.innerHTML = [['D', 'DEGIRO'], ['B', 'Bourso'], ['DB', 'Les deux']].map(([k, l]) => '<button type="button" data-compte="' + k + '" aria-pressed="' + (v === k) + '">' + l + '</button>').join('');
   zone.querySelectorAll('[data-compte]').forEach(b => { b.onclick = () => {
-    Var_Etat.reglages = Var_Etat.reglages || {}; Var_Etat.reglages.compte = b.dataset.compte; Fn_Sauver(); Var_Memo.histCle = null; Fn_Rendre(); }; });
+    Ecrire_Local(Cst_CleCompte, b.dataset.compte); Var_Memo.histCle = null; Fn_Rendre(); }; });
   note.innerHTML = '';   // ses avertissements (historique Bourso, ISIN) sont dans l'onglet ⚠
 }
 function Fn_Theme() {
@@ -2527,6 +2527,11 @@ const Cst_CleJeton = 'portefeuille-github-jeton';   // jamais dans l'état ni da
 const Cst_CleApi = 'vigie-portefeuille-apikey';     // LA MÊME CLÉ QUE VIGIE : même origine (olivieroliv.github.io), même stockage
 const Lire_Local = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
 const Ecrire_Local = (k, v) => { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); return true; } catch (e) { return false; } };
+/* CHOIX DU COMPTE (DEGIRO, Bourso, les deux) : gardé sur cet appareil, hors de l'état copié sur GitHub, comme le thème. Il était
+   dans l'état : une copie reçue de GitHub, ou l'état d'un vieil onglet, remettait l'ancien choix quelques secondes après le clic
+   (signalé par l'utilisateur le 03/12/2026). À la première ouverture, le choix déjà fait est repris. */
+const Cst_CleCompte = 'portefeuille-compte';
+if (!Lire_Local(Cst_CleCompte) && (Var_Etat.reglages || {}).compte) Ecrire_Local(Cst_CleCompte, Var_Etat.reglages.compte);
 const Fn_Reglages = () => Object.assign({ depot: 'olivieroliv/portefeuille-cours', modele: 'claude-opus-5-5', effort: 'medium' }, Var_Etat.reglages || {});
 let Var_Cours = { sha: null, index: null, series: {}, minute: {}, maj: null, erreur: null, enCours: false };
 let Var_Vue = { isin: null, periode: '1A', resolution: 'jour', ecartUnite: 'pct', perfPeriode: 'tout', perfUnite: 'pct' };
@@ -2665,10 +2670,13 @@ async function Fn_ChargerCours(forcer) {
   if (!Var_Cours.sha) { const cache = await Fn_IdbLire('cours'); if (cache) Object.assign(Var_Cours, cache); }
   if (!Lire_Local(Cst_CleJeton) || Var_Cours.enCours) { Fn_RendreCours(); return; }
   Var_Cours.enCours = true; Var_Cours.erreur = null; Fn_RendreCours();
-  try {
-    await Fn_SyncEtat();   // d'abord l'état à jour : la liste des titres envoyée ensuite en dépend
-    try { if (await Fn_SyncSymboles()) Var_Cours.envoi = Date.now(); }
+  // La copie de l'état puis la liste des titres (qui en dépend) partent EN MÊME TEMPS que les cours, qui n'en dépendent pas :
+  // avant, les cours attendaient la fin de la copie (≈ 600 Ko à envoyer après une capture).
+  const etat = (async () => {
+    try { await Fn_SyncEtat(); if (await Fn_SyncSymboles()) Var_Cours.envoi = Date.now(); }
     catch (e) { Var_Cours.erreur = 'liste des titres non envoyée : ' + e.message; }
+  })();
+  try {
     const b = await Fn_Gh('branches/donnees');
     if (!b) { Var_Cours.erreur = Var_Cours.erreur || 'le robot n’a pas encore publié de cours (il tourne quelques minutes après l’envoi de la liste)'; return; }
     const sha = (await b.json()).commit.sha;
@@ -2676,18 +2684,19 @@ async function Fn_ChargerCours(forcer) {
     if (cache && cache.sha === sha) Object.assign(Var_Cours, cache);   // déjà téléchargés par un autre onglet de Smart
     else if (sha !== Var_Cours.sha || forcer) {
       const index = await Fn_GhFichier('index.json', sha);
-      const series = {}, minute = {}, ent = index.series || [];
-      for (let i = 0; i < ent.length; i += 4) {
-        await Promise.all(ent.slice(i, i + 4).map(async e => {
-          series[e.id] = await Fn_GhFichier('cours/' + e.id + '.json', sha);
-          if (e.minute) minute[e.id] = await Fn_GhFichier('minute/' + e.id + '.json', sha);
-        }));
-      }
+      const series = {}, minute = {}, taches = [];
+      (index.series || []).forEach(e => { taches.push(['cours', series, e.id]); if (e.minute) taches.push(['minute', minute, e.id]); });
+      // 16 fichiers à la fois (mesuré le 03/12/2026 sur 84 fichiers : 2 s, contre 10,6 s par lots de 4).
+      let k = 0;
+      await Promise.all(Array.from({ length: 16 }, async () => {
+        while (k < taches.length) { const [dossier, o, id] = taches[k++]; o[id] = await Fn_GhFichier(dossier + '/' + id + '.json', sha); }
+      }));
       Object.assign(Var_Cours, { sha, index, series, minute, maj: Date.now() });
       await Fn_IdbEcrire('cours', { sha, index, series, minute, maj: Var_Cours.maj });
     }
   } catch (e) { Var_Cours.erreur = e.message; }
   finally { Var_Cours.enCours = false; Fn_Rendre(); }
+  await etat; Fn_RendreCours();   // message de la liste des titres, s'il y en a un
 }
 const Fn_Serie = id => { const s = Var_Cours.series[id]; return s && s.jours && s.jours.length ? s : null; };
 /* COURS D'ÉPOQUE. Après une division ou une distribution d'actions gratuites (rapport r : 1,1 pour « 1 gratuite pour 10 »),
@@ -2818,6 +2827,7 @@ function Fn_HtmlPosition(isin, pos, c) {
     html += tuile('Actions', Fmt_Nb(pos.qte, 0), pos.courtier === 'DB' ? 'chez DEGIRO et Bourso' : pos.courtier === 'B' ? 'chez Bourso' : 'chez DEGIRO')
       + tuile('PRU', Fmt_Nb(pos.pru, 3) + ' ' + sym(pos.dev), 'frais d’achat compris' + (pos.pruDegiro != null && Math.abs(pos.pruDegiro - pos.pru) > 1e-6 ? ' · DEGIRO : ' + Fmt_Nb(pos.pruDegiro, 3) : ''))
       + tuile('Cours', Fmt_Nb(pos.cours, 3) + ' ' + sym(pos.dev), varJour != null ? '<span class="' + Cls_Signe(varJour) + '">' + Fmt_Pct(varJour, 2, true) + '</span> sur le jour' : '')
+      + (pos.plJour != null ? tuile('Variation du jour', Fmt_Signe(pos.plJour), 'de la ligne, en euros' + (varJour != null ? ' · ' + Fmt_Pct(varJour, 2, true) : ''), Cls_Signe(pos.plJour)) : '')
       // En devise aussi (une ligne cotée en pence, GBX, est montrée en livres).
       + tuile('Valeur de la ligne', Fmt_Eur(pos.valeur), 'poids ' + Fmt_Pct(poids, 1) + (pos.dev !== 'EUR' && pos.qte && pos.cours
         ? ' · ' + (pos.dev === 'GBX' ? Fmt_Dev(pos.qte * pos.cours / 100, 'GBP') : Fmt_Dev(pos.qte * pos.cours, pos.dev)) : ''))
@@ -3998,7 +4008,7 @@ async function Fn_SuivreCours() {
   catch (e) { /* réseau coupé : on réessaie au tour suivant */ }
 }
 document.addEventListener('visibilitychange', Fn_SuivreCours);
-window.addEventListener('storage', e => { if (e.key === Cst_Cle) Fn_RelireEtat(); });
+window.addEventListener('storage', e => { if (e.key === Cst_Cle) Fn_RelireEtat(); else if (e.key === Cst_CleCompte) { Var_Memo.histCle = null; Fn_Rendre(); } });
 window.addEventListener('pageshow', e => { if (e.persisted) Fn_SuivreCours(); });   // page reprise telle quelle par Chrome (retour arrière)
 setInterval(Fn_SuivreCours, 120000);
 
