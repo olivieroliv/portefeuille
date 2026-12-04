@@ -2666,8 +2666,44 @@ async function Fn_SyncSymboles() {
       content: Fn_Base64(JSON.stringify(Object.assign({ maj: new Date().toISOString() }, voulu), null, 1)) }) });
   return true;
 }
+/* PAQUET COMPACT (demande de l'utilisateur, 04/12/2026) : le robot écrit aussi tout.json.gz, tous les cours en un fichier compressé
+   (≈ 340 Ko au lieu de 3,5 Mo en 85 fichiers). Dates en écarts : la première en entier, puis « 1 » = lendemain de la précédente,
+   « 3 » après un week-end ; minute : secondes depuis le point précédent. Cours à 7 chiffres significatifs, jamais moins de 3
+   décimales. Smart refait les dates en additionnant les écarts (en UTC : ni année bissextile ni heure d'été ne décalent) et vérifie
+   que chaque série finit au jour et au nombre de points annoncés par le robot ; un fichier abîmé en route est refusé par la
+   décompression (code de contrôle du gzip). Paquet absent, douteux, ou Chrome trop ancien : les fichiers un par un, comme avant. */
+async function Fn_LirePaquet(sha) {
+  if (typeof DecompressionStream === 'undefined') return null;
+  const r = await Fn_Gh('contents/tout.json.gz?ref=' + sha, { headers: { Accept: 'application/vnd.github.raw+json' } });
+  if (!r) return null;
+  const p = JSON.parse(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text());
+  for (const e of p.index.series || []) {
+    const s = p.series[e.id];
+    let t = Date.parse(s.jours[0] + 'T00:00:00Z');
+    s.jours = s.jours.map((x, i) => i ? new Date(t += x * 86400000).toISOString().slice(0, 10) : x);
+    if (s.jours.length !== e.nb || s.jours[s.jours.length - 1] !== e.au) throw new Error('paquet : dates de ' + e.id + ' incohérentes');
+    if (!e.minute) continue;
+    const m = p.minute[e.id];
+    let u = 0; m.t = m.t.map(x => u += x);
+    if (m.t.length !== e.minute || u !== m.fin) throw new Error('paquet : minute de ' + e.id + ' incohérente');
+    delete m.fin;
+  }
+  return p;
+}
+async function Fn_LireFichiers(sha) {
+  const index = await Fn_GhFichier('index.json', sha);
+  const series = {}, minute = {}, taches = [];
+  (index.series || []).forEach(e => { taches.push(['cours', series, e.id]); if (e.minute) taches.push(['minute', minute, e.id]); });
+  // 16 fichiers à la fois (mesuré le 03/12/2026 sur 84 fichiers : 2 s, contre 10,6 s par lots de 4).
+  let k = 0;
+  await Promise.all(Array.from({ length: 16 }, async () => {
+    while (k < taches.length) { const [dossier, o, id] = taches[k++]; o[id] = await Fn_GhFichier(dossier + '/' + id + '.json', sha); }
+  }));
+  return { index, series, minute };
+}
 async function Fn_ChargerCours(forcer) {
-  if (!Var_Cours.sha) { const cache = await Fn_IdbLire('cours'); if (cache) Object.assign(Var_Cours, cache); }
+  // Les cours gardés sur le téléphone sont affichés AUSSITÔT ; GitHub n'est interrogé qu'ensuite, pour les plus récents.
+  if (!Var_Cours.sha) { const cache = await Fn_IdbLire('cours'); if (cache) { Object.assign(Var_Cours, cache); Fn_Rendre(); } }
   if (!Lire_Local(Cst_CleJeton) || Var_Cours.enCours) { Fn_RendreCours(); return; }
   Var_Cours.enCours = true; Var_Cours.erreur = null; Fn_RendreCours();
   // La copie de l'état puis la liste des titres (qui en dépend) partent EN MÊME TEMPS que les cours, qui n'en dépendent pas :
@@ -2683,14 +2719,7 @@ async function Fn_ChargerCours(forcer) {
     const cache = sha !== Var_Cours.sha && !forcer ? await Fn_IdbLire('cours') : null;
     if (cache && cache.sha === sha) Object.assign(Var_Cours, cache);   // déjà téléchargés par un autre onglet de Smart
     else if (sha !== Var_Cours.sha || forcer) {
-      const index = await Fn_GhFichier('index.json', sha);
-      const series = {}, minute = {}, taches = [];
-      (index.series || []).forEach(e => { taches.push(['cours', series, e.id]); if (e.minute) taches.push(['minute', minute, e.id]); });
-      // 16 fichiers à la fois (mesuré le 03/12/2026 sur 84 fichiers : 2 s, contre 10,6 s par lots de 4).
-      let k = 0;
-      await Promise.all(Array.from({ length: 16 }, async () => {
-        while (k < taches.length) { const [dossier, o, id] = taches[k++]; o[id] = await Fn_GhFichier(dossier + '/' + id + '.json', sha); }
-      }));
+      const { index, series, minute } = await Fn_LirePaquet(sha).catch(() => null) || await Fn_LireFichiers(sha);
       Object.assign(Var_Cours, { sha, index, series, minute, maj: Date.now() });
       await Fn_IdbEcrire('cours', { sha, index, series, minute, maj: Var_Cours.maj });
     }
