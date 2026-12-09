@@ -47,14 +47,16 @@ h2 { font-size: 16px; margin: 0 0 4px; }
 .carte { background: var(--surface); border: 1px solid var(--bord); border-radius: 12px; padding: 14px; margin: 12px 0; position: relative; }
 /* AIDE REPLIÉE (demande de l'utilisateur, 26/11/2026) : dans chaque carte, les textes gris d'explication et les encadrés verts et
    jaunes ne s'affichent qu'après un appui sur « ? » (en haut à droite). Les alertes rouges restent visibles, et l'onglet ⚠ garde
-   ses encadrés. Restent aussi visibles : l'état du bouton des cours, le compteur du Détail, l'état de la copie GitHub. */
+   ses encadrés. Restent aussi visibles : l'état du bouton des cours, le compteur du Détail, l'état de la copie GitHub.
+   « note-garde » (09/12/2026) : jamais cachés — confirmations à boutons et messages d'échec des analyses par Claude (avant, le bouton
+   « Analyser … avec Claude » semblait ne rien faire : sa confirmation, encadré jaune, était cachée). */
 .aide { position: absolute; top: 10px; right: 10px; width: 28px; height: 28px; padding: 0; border-radius: 50%; border: 1px solid var(--bord);
   background: var(--surface-2); color: var(--encre-2); font-weight: 700; font-size: 14px; line-height: 26px; text-align: center; cursor: pointer; z-index: 1; }
 .aide[aria-expanded="true"] { background: var(--serie-1); color: #fff; border-color: var(--serie-1); }
 .carte:has(> .aide) > h2:first-of-type { padding-right: 36px; }
 .carte:not(.aide-ouverte) > div.muet:not(#sync-etat), .carte:not(.aide-ouverte) > div > div.muet,
 .carte:not(.aide-ouverte) > ul.muet, .carte:not(.aide-ouverte) > ol.muet, .carte:not(.aide-ouverte) > div > ul.muet, .carte:not(.aide-ouverte) > div > ol.muet,
-.carte:not(.aide-ouverte):not(#c-alertes) .note-ok, .carte:not(.aide-ouverte):not(#c-alertes) .note-warn { display: none; }
+.carte:not(.aide-ouverte):not(#c-alertes) .note-ok:not(.note-garde), .carte:not(.aide-ouverte):not(#c-alertes) .note-warn:not(.note-garde) { display: none; }
 .heros-lib { color: var(--encre-2); font-size: 13px; }
 .heros { font-size: 48px; font-weight: 600; line-height: 1.1; margin: 2px 0 10px; }
 .heros-jour { font-size: 18px; font-weight: 600; margin: -6px 0 10px; }
@@ -3651,7 +3653,7 @@ async function Fn_AnalyseApp() {
   let copie = true;
   try { await navigator.clipboard.writeText(texte); } catch (e) { copie = false; }
   if (copie) window.open(Cst_UrlClaude, '_blank', 'noopener');
-  $('analyse-app').innerHTML = '<div class="note ' + (copie ? 'note-ok' : 'note-warn') + '">'
+  $('analyse-app').innerHTML = '<div class="note ' + (copie ? 'note-ok' : 'note-warn') + ' note-garde">'
     + (copie ? 'Demande copiée (' + Fmt_Nb(texte.length, 0) + ' caractères). Dans Claude : appui long → <b>Coller</b>, vérifiez que la recherche web est active '
       + '(le mode « Recherche », s’il est proposé, fouille encore plus de sites), puis envoyez.'
       : 'Le navigateur a refusé la copie : copiez le texte ci-dessous (appui long → Tout sélectionner → Copier).')
@@ -3739,10 +3741,11 @@ async function Fn_MettreEnFormeFiche(isin, nom, symboles) {
 // que le robot ne peut pas lire à l'avance (Claude Code ne le donne pas en mode sans fenêtre) : il voit seulement s'il est épuisé.
 function Fn_LancerAnalyseRobot() {
   const etat = $('analyse-robot-etat'), a = Var_Etat.analyseRobot || {};
-  if (!Lire_Local(Cst_CleJeton)) { etat.innerHTML = '<div class="note note-warn">Il faut d’abord l’accès GitHub (onglet Réglages, rubrique Cours) : c’est lui qui porte la demande au robot.</div>'; return; }
+  Fn_OuvrirAide(etat);
+  if (!Lire_Local(Cst_CleJeton)) { etat.innerHTML = '<div class="note note-warn note-garde">Il faut d’abord l’accès GitHub (onglet Réglages, rubrique Cours) : c’est lui qui porte la demande au robot.</div>'; return; }
   if (a.attendu && Date.now() - a.attendu < Cst_AttenteMaxMin * 60000) return;
   const der = (a.derniers || []).find(x => x.ok);
-  etat.innerHTML = '<div class="note note-warn">Une analyse complète prend une grosse part de votre quota Claude de 5 heures'
+  etat.innerHTML = '<div class="note note-warn note-garde">Une analyse complète prend une grosse part de votre quota Claude de 5 heures'
     + (der ? ' (la dernière : ' + Math.max(1, Math.round(der.duree_s / 60)) + ' min avec ' + Fn_Esc((Cst_Modeles[der.modele] || { nom: der.modele }).nom) + ')' : '')
     + '. Si vous avez déjà beaucoup utilisé Claude aujourd’hui (app Claude → Paramètres → Utilisation), lancez-la plutôt demain ; Sonnet en consomme moins qu’Opus '
     + '(onglet Réglages). Si votre quota est déjà épuisé, le robot s’en aperçoit et ne lance rien.'
@@ -3781,7 +3784,7 @@ async function Fn_RendreAnalyseRobot() {
   const a = Var_Etat.analyseRobot || {}, etat = $('analyse-robot-etat'), zone = $('analyse-robot');
   etat.innerHTML = a.attendu ? '<div class="note">Analyse en cours depuis ' + Fmt_DateHeure(a.attendu) + ' : Claude cherche et rédige (5 à 20 minutes). '
       + 'Le rapport s’affichera ici ; vous pouvez fermer la page en attendant.<div class="rang"><button id="b-analyse-verifier">Vérifier maintenant</button></div></div>'
-    : a.perdu ? '<div class="note note-warn">Le robot n’a pas répondu. Voir l’onglet « Actions » du dépôt portefeuille-cours sur GitHub, puis relancer.</div>' : '';
+    : a.perdu ? '<div class="note note-warn note-garde">Le robot n’a pas répondu. Voir l’onglet « Actions » du dépôt portefeuille-cours sur GitHub, puis relancer.</div>' : '';
   if ($('b-analyse-verifier')) $('b-analyse-verifier').onclick = Fn_SuivreAnalyseRobot;
   const bouton = $('b-analyse-robot');
   bouton.disabled = !!a.attendu; bouton.textContent = a.attendu ? 'Analyse en cours…' : 'Analyse complète par Claude';
@@ -3794,7 +3797,7 @@ async function Fn_RendreAnalyseRobot() {
   if (dernier && !dernier.ok && !a.attendu) {
     const reprise = dernier.quota && dernier.quota.cinq_heures && dernier.quota.cinq_heures.reprise;
     echec = dernier.quota_atteint
-      ? '<div class="note note-warn"><b>Analyse du ' + Fmt_DateHeure(dernier.ts_demande) + ' : ' + (/non lancée/.test(dernier.erreur) ? 'pas lancée' : 'pas allée au bout') + '.</b> '
+      ? '<div class="note note-warn note-garde"><b>Analyse du ' + Fmt_DateHeure(dernier.ts_demande) + ' : ' + (/non lancée/.test(dernier.erreur) ? 'pas lancée' : 'pas allée au bout') + '.</b> '
         + Fn_Esc(dernier.erreur) + ' ' + (reprise ? 'Relancez après le ' + Fmt_DateHeure(reprise) + '.' : 'Relancez dans quelques heures, ou demain.') + '</div>'
       : '<div class="note note-crit">Analyse du ' + Fmt_DateHeure(dernier.ts_demande) + ' impossible : ' + Fn_Esc(dernier.erreur) + '</div>';
   }
@@ -3863,10 +3866,10 @@ function Fn_RendreAnalyseTitre(isin) {
   else h += '<div class="rang"><button class="accent" id="b-ana-titre"' + (jeton ? '' : ' disabled') + '>Analyser ' + Fn_Esc(nom) + ' avec Claude</button></div>'
     + (jeton ? '' : '<div class="muet">Il faut d’abord l’accès GitHub (onglet Réglages, rubrique Cours) : c’est lui qui porte la demande au robot.</div>')
     + '<div id="ana-titre-confirmer"></div>';
-  if (etat.perdu) h += '<div class="note note-warn">Le robot n’a pas répondu. Voir l’onglet « Actions » du dépôt portefeuille-cours sur GitHub, puis relancer.</div>';
+  if (etat.perdu) h += '<div class="note note-warn note-garde">Le robot n’a pas répondu. Voir l’onglet « Actions » du dépôt portefeuille-cours sur GitHub, puis relancer.</div>';
   if (r && !r.ok && !etat.attendu) {
     const reprise = r.quota && r.quota.cinq_heures && r.quota.cinq_heures.reprise;
-    h += r.quota_atteint ? '<div class="note note-warn"><b>Analyse du ' + Fmt_DateHeure(r.ts_demande) + ' : pas faite.</b> ' + Fn_Esc(r.erreur) + ' '
+    h += r.quota_atteint ? '<div class="note note-warn note-garde"><b>Analyse du ' + Fmt_DateHeure(r.ts_demande) + ' : pas faite.</b> ' + Fn_Esc(r.erreur) + ' '
         + (reprise ? 'Relance après le ' + Fmt_DateHeure(reprise) + '.' : 'Relance dans quelques heures, ou demain.') + '</div>'
       : '<div class="note note-crit">Analyse du ' + Fmt_DateHeure(r.ts_demande) + ' impossible : ' + Fn_Esc(r.erreur) + '</div>';
   }
@@ -3885,7 +3888,8 @@ function Fn_RendreAnalyseTitre(isin) {
   if (bon) Fn_Markdown(texte).then(html => { const z = $('ana-titre-texte'); if (z && z.dataset.isin === isin && z.dataset.ts === String(bon.ts_demande)) { z.innerHTML = html; Fn_LiensRapport(z); } });
 }
 function Fn_ConfirmerAnalyseTitre(isin, nom) {
-  $('ana-titre-confirmer').innerHTML = '<div class="note note-warn">Claude va chercher les derniers résultats, l’actualité et l’avis des analystes sur <b>' + Fn_Esc(nom)
+  Fn_OuvrirAide($('ana-titre-confirmer'));
+  $('ana-titre-confirmer').innerHTML = '<div class="note note-warn note-garde">Claude va chercher les derniers résultats, l’actualité et l’avis des analystes sur <b>' + Fn_Esc(nom)
     + '</b>, puis rédiger sa fiche (5 à 15 minutes), avec ' + Fn_Esc((Cst_Modeles[Fn_Reglages().modele] || { nom: Fn_Reglages().modele }).nom) + ' (modèle choisi dans Réglages). '
     + 'Cela prend une part de ton quota Claude, bien moindre qu’une analyse complète ; si le quota est presque épuisé, le robot ne lance rien et le dit ici.'
     + '<div class="rang"><button class="accent" id="b-ana-titre-go">Lancer l’analyse</button><button id="b-ana-titre-non">Annuler</button></div></div>';
@@ -3933,9 +3937,10 @@ function Fn_CoutAnalyse(u, m) {
 }
 function Fn_DemanderAnalyse(web) {
   const cle = Lire_Local(Cst_CleApi), r = Fn_Reglages();
-  if (!cle) { $('analyse-confirmer').innerHTML = '<div class="note note-warn">Enregistrez d’abord la clé API (ci-dessus).</div>'; return; }
+  Fn_OuvrirAide($('analyse-confirmer'));
+  if (!cle) { $('analyse-confirmer').innerHTML = '<div class="note note-warn note-garde">Enregistrez d’abord la clé API (ci-dessus).</div>'; return; }
   const [bas, haut] = Fn_EstimationAnalyse(web, r.modele);
-  $('analyse-confirmer').innerHTML = '<div class="note note-warn">' + (web ? 'Analyse avec l’actualité (recherche web)' : 'Analyse rapide (vos chiffres seulement)')
+  $('analyse-confirmer').innerHTML = '<div class="note note-warn note-garde">' + (web ? 'Analyse avec l’actualité (recherche web)' : 'Analyse rapide (vos chiffres seulement)')
     + ' par ' + Fn_Esc(Cst_Modeles[r.modele].nom) + ' : coût estimé <b>' + Fmt_Dollar(bas) + ' à ' + Fmt_Dollar(haut) + '</b>, débité sur votre compte API Anthropic. '
     + 'Les chiffres du portefeuille (sans nom ni identifiant) sont envoyés à Anthropic.<div class="rang"><button class="accent" id="b-analyse-go">Lancer</button><button id="b-analyse-non">Annuler</button></div></div>';
   $('b-analyse-go').onclick = () => Fn_LancerAnalyse(web);
@@ -3970,7 +3975,10 @@ async function Fn_LancerAnalyse(web) {
       final = rep; break;
     }
   } catch (e) {
-    const msg = e instanceof Anthropic.AuthenticationError ? 'clé API refusée : vérifiez-la dans Vigie ou ci-dessus.'
+    // Crédit API épuisé : l'API répond « Your credit balance is too low… » (erreur 400) ou une erreur de facturation.
+    const msg = e instanceof Anthropic.APIError && /credit balance|billing/i.test(e.message)
+        ? 'crédit API épuisé : rien n’a été analysé ni débité. Rechargez le crédit sur console.anthropic.com → Billing, ou utilisez « Analyse complète par Claude » (sur l’abonnement, sans crédit API).'
+      : e instanceof Anthropic.AuthenticationError ? 'clé API refusée : vérifiez-la dans Vigie ou ci-dessus.'
       : e instanceof Anthropic.PermissionDeniedError ? 'cette clé n’a pas accès à ce modèle.'
       : e instanceof Anthropic.RateLimitError ? 'trop de demandes ou crédit épuisé : réessayez plus tard, ou vérifiez votre crédit sur console.anthropic.com.'
       : e instanceof Anthropic.BadRequestError ? 'demande refusée par l’API : ' + e.message
@@ -3993,7 +4001,7 @@ async function Fn_LancerAnalyse(web) {
 function Fn_RendreAnalyse() {
   const cle = Lire_Local(Cst_CleApi), r = Fn_Reglages();
   $('analyse-cle').innerHTML = cle ? '<div class="muet" style="margin-top:6px">Clé API : celle de Vigie (…' + Fn_Esc(cle.slice(-4)) + '), dans ce navigateur. Modèle : ' + Fn_Esc(Cst_Modeles[r.modele].nom) + '.</div>'
-    : '<div class="note note-warn">Aucune clé API dans ce navigateur. Saisissez-la dans Vigie (Paramètres → Accès API) ou ici : les deux pages partagent la même.'
+    : '<div class="note note-warn note-garde">Aucune clé API dans ce navigateur. Saisissez-la dans Vigie (Paramètres → Accès API) ou ici : les deux pages partagent la même.'
       + '<div class="reglage"><input type="password" id="i-cle" placeholder="sk-ant-…" autocomplete="off" style="flex:1;min-width:180px"><button id="b-cle">Enregistrer</button></div></div>';
   if ($('b-cle')) $('b-cle').onclick = () => { const v = $('i-cle').value.trim(); if (v) { Ecrire_Local(Cst_CleApi, v); Fn_RendreAnalyse(); } };
   $('b-analyse-app').onclick = e => { e.preventDefault(); Fn_AnalyseApp(); };
@@ -4009,7 +4017,7 @@ function Fn_RendreAnalyse() {
   const grav = { important: ['✕', 'important', 'etat-alerte'], attention: ['!', 'attention', 'etat-moyen'], info: ['i', 'info', 'etat-attente'] };
   $('analyse-resultat').innerHTML = !a ? '' : '<div class="date-ana">Analyse du ' + Fmt_DateHeure(a.ts) + ' · ' + (a.web ? 'avec l’actualité' : 'rapide') + ' · '
       + Fn_Esc((Cst_Modeles[a.modele] || { nom: a.modele }).nom) + ' · ' + a.duree + ' s · coût ' + Fmt_Dollar(a.cout) + (a.usage.recherches ? ' dont ' + a.usage.recherches + ' recherche(s) web' : '') + '</div>'
-    + (a.tronque ? '<div class="note note-warn">Réponse coupée (trop longue).</div>' : '')
+    + (a.tronque ? '<div class="note note-warn note-garde">Réponse coupée (trop longue).</div>' : '')
     + '<h3>Synthèse</h3><p>' + Fn_Esc(a.rapport.synthese) + '</p>'
     + (a.rapport.avertissements.length ? '<h3>Avertissements</h3>' + a.rapport.avertissements.map(x => { const g = grav[x.gravite] || grav.info;
       return '<div class="item"><span class="etat ' + g[2] + '">' + g[0] + ' ' + g[1] + '</span> <b>' + Fn_Esc(x.titre) + '</b><p>' + Fn_Esc(x.detail) + '</p>'
@@ -4046,10 +4054,17 @@ setInterval(Fn_SuivreCours, 120000);
    l'état ouvert est gardé par carte (Var_Aides) le temps de la visite. */
 const Cst_SelAide = ':scope > div.muet:not(#sync-etat), :scope > div > div.muet, :scope > ul.muet, :scope > ol.muet, :scope > div > ul.muet, :scope > div > ol.muet';
 const Var_Aides = new Set();
+const Fn_CleAide = (c, k) => c.id || (c.parentNode && c.parentNode.id) || 'carte' + k;
+// Ouvre l'aide de la carte qui contient el, comme un appui sur « ? » (boutons d'analyse par Claude : demande de l'utilisateur, 09/12/2026).
+function Fn_OuvrirAide(el) {
+  const c = el && el.closest('.carte'), k = [...document.querySelectorAll('main .carte')].indexOf(c);
+  if (k < 0) return;
+  Var_Aides.add(Fn_CleAide(c, k)); Fn_BoutonsAide();
+}
 function Fn_BoutonsAide() {
   document.querySelectorAll('main .carte').forEach((c, k) => {
-    const cle = c.id || (c.parentNode && c.parentNode.id) || 'carte' + k;
-    const utile = c.querySelector(Cst_SelAide + (c.id === 'c-alertes' ? '' : ', :scope .note-ok, :scope .note-warn')) != null;
+    const cle = Fn_CleAide(c, k);
+    const utile = c.querySelector(Cst_SelAide + (c.id === 'c-alertes' ? '' : ', :scope .note-ok:not(.note-garde), :scope .note-warn:not(.note-garde)')) != null;
     let b = c.querySelector(':scope > .aide');
     if (!utile) { if (b) b.remove(); c.classList.remove('aide-ouverte'); return; }
     if (!b) {
