@@ -1926,6 +1926,31 @@ async function Fn_LancerCours() {
       : 'Pas de réponse de MacroDroid : ce bouton ne marche que sur le téléphone de la macro (serveur HTTP de MacroDroid activé). Sinon, appuie sur le widget Smart-Cours.');
   } finally { clearTimeout(minuteur); }
 }
+/* BOUTONS « REFAIRE LA CAPTURE » de l'onglet ⚠ (demande de l'utilisateur, 19/12/2026) : comme le bouton des cours, la page appelle le
+   serveur HTTP de MacroDroid sur ce téléphone ; les macros « Smart - refaire DEGIRO » / « Smart - refaire Bourso » refont cette seule
+   capture SANS rouvrir l'appli, restée ouverte depuis la dernière capture : l'utilisateur la remet au premier plan, puis la macro
+   renvoie la nouvelle capture à Smart (?capture=). */
+const Cst_Refaire = {
+  degiro: { id: 'smart_degiro', nom: 'DEGIRO', titre: 'Mets maintenant DEGIRO au premier plan',
+    detail: ' (bouton des applis récentes → DEGIRO) : onglet Portefeuille, en haut de la page, « Aperçu du compte » déplié. La capture démarre dès que l’écran est reconnu '
+      + '(tu as 1 minute pour l’afficher), puis Smart revient tout seul avec la nouvelle capture.' },
+  bourso: { id: 'smart_bourso', nom: 'Bourso', titre: 'Mets maintenant BoursoBank au premier plan',
+    detail: ' (bouton des applis récentes → BoursoBank) : ton compte-titres, en haut de la liste (tu as 2 minutes pour l’afficher). Dès que la lecture commence, '
+      + 'fais glisser la liste jusqu’à la dernière ligne pendant 5 secondes ; puis Smart revient tout seul avec la nouvelle capture.' } };
+const Var_Refaire = {};
+async function Fn_RefaireCapture(k) {
+  const r = Cst_Refaire[k], macro = '« Smart - refaire ' + r.nom + ' »';
+  const dire = m => { Var_Refaire[k] = m; const e = document.querySelector('[data-refaire-etat="' + k + '"]'); if (e) e.innerHTML = m; };
+  dire('Lancement…');
+  const ctl = new AbortController(), minuteur = setTimeout(() => ctl.abort(), 8000);
+  try {
+    await fetch('http://127.0.0.1:8080/' + r.id, { mode: 'no-cors', cache: 'no-store', signal: ctl.signal });
+    dire('<b>' + r.titre + '</b>' + r.detail);
+  } catch (e) {
+    dire(e.name === 'AbortError' ? 'Demande envoyée sans réponse du téléphone. Si MacroDroid n’affiche rien, vérifie que la macro ' + macro + ' est importée, ou fais une capture complète avec le widget Smart-Portefeuille.'
+      : 'Pas de réponse de MacroDroid : ce bouton ne marche que sur le téléphone des macros (macro ' + macro + ' importée, serveur HTTP de MacroDroid activé). Sinon, fais une capture complète avec le widget Smart-Portefeuille.');
+  } finally { clearTimeout(minuteur); }
+}
 
 /* ---------- diagrammes (SVG à la main, sans bibliothèque) ---------- */
 const NS = 'http://www.w3.org/2000/svg';
@@ -2338,7 +2363,8 @@ function Fn_Rendre() {
    cartes. niveau « crit » ou « warn » : compté sur la pastille de l'onglet ; « info » : affiché seulement. */
 function Fn_Avertissements() {
   // Chaque avertissement : un titre, ce qu'il veut dire (sens) et que faire (faire) — en mots simples.
-  const out = [], ajout = (niveau, rubrique, titre, sens, faire, onglet) => out.push({ niveau, rubrique, titre, sens, faire, onglet });
+  // refaire (« degiro » ou « bourso ») : bouton « Refaire la capture … » (Fn_RefaireCapture).
+  const out = [], ajout = (niveau, rubrique, titre, sens, faire, onglet, refaire) => out.push({ niveau, rubrique, titre, sens, faire, onglet, refaire });
   // Cours : le robot (GitHub) et le téléphone (macro « Smart - cours »).
   const idx = Var_Cours.index, jeton = !!Lire_Local(Cst_CleJeton);
   if (!jeton) ajout('warn', 'Cours', 'Pas d’accès aux cours',
@@ -2381,10 +2407,11 @@ function Fn_Avertissements() {
     + 'Smart remplace ces cours par la clôture du ' + Fmt_Jour(dv.jourVeille) + ' (Yahoo, change BCE).', 'Rien.', null);
   if (cd) { const a = Fn_Alertes(cd).filter(x => !(veille && /^somme des lignes/.test(x))); if (a.length) ajout('warn', 'Captures', 'Capture DEGIRO du ' + Fn_Esc(Fmt_DateHeure(cd.ts)) + ' à vérifier',
     'La capture lue ne tombe pas tout à fait juste : ' + Fn_Esc(a.join(' ; ')) + '. Le plus souvent, l’appli DEGIRO n’avait pas encore rafraîchi toutes ses lignes au moment de la lecture.',
-    'Refais une capture DEGIRO (widget Smart-Portefeuille), de préférence quand l’appli est ouverte depuis quelques secondes.', 'accueil'); }
+    'Appuie sur « Refaire la capture DEGIRO », puis mets DEGIRO au premier plan : la macro refait seulement cette capture, sans rouvrir l’appli.', 'accueil', 'degiro'); }
   if (cb && !Fn_BoursoComplete(cb)) ajout('warn', 'Captures', 'Capture Bourso du ' + Fn_Esc(Fmt_DateHeure(cb.ts)) + ' incomplète',
     'La somme des lignes lues ne donne pas l’« Évaluation titres » affichée par Bourso : une ou plusieurs lignes n’ont pas été lues pendant les 5 secondes de lecture.',
-    'Refais une capture Bourso (widget Smart-Bourso) et fais glisser la liste jusqu’à la dernière ligne pendant les 5 secondes.', 'accueil');
+    'Appuie sur « Refaire la capture Bourso », puis mets BoursoBank au premier plan et fais glisser la liste jusqu’à la dernière ligne pendant les 5 secondes : '
+    + 'la macro refait seulement cette capture, sans rouvrir l’appli.', 'accueil', 'bourso');
   // Bourso : ISIN et historique.
   if (cb) {
     const isins = (Var_Etat.bourso || {}).isins || {}, sans = cb.positions.filter(p => !isins[p.nom]);
@@ -2418,8 +2445,11 @@ function Fn_RendreAlertes() {
     + a.map(x => '<div class="note ' + (x.niveau === 'crit' ? 'note-crit' : x.niveau === 'warn' ? 'note-warn' : '') + '">'
       + '<div class="muet">' + x.rubrique + (x.niveau === 'info' ? ' · pour information' : '') + '</div><b>' + x.titre + '</b>'
       + '<div style="margin-top:4px"><b>Ce que ça veut dire :</b> ' + x.sens + '</div>'
-      + '<div style="margin-top:4px"><b>Que faire :</b> ' + x.faire + (x.onglet ? ' <a href="#" data-aller="' + x.onglet + '">Ouvrir ' + noms[x.onglet] + '</a>' : '') + '</div></div>').join('');
+      + '<div style="margin-top:4px"><b>Que faire :</b> ' + x.faire + (x.onglet ? ' <a href="#" data-aller="' + x.onglet + '">Ouvrir ' + noms[x.onglet] + '</a>' : '') + '</div>'
+      + (x.refaire ? '<div style="margin-top:8px"><button type="button" data-refaire="' + x.refaire + '">Refaire la capture ' + Cst_Refaire[x.refaire].nom + '</button></div>'
+        + '<div data-refaire-etat="' + x.refaire + '" style="margin-top:6px">' + (Var_Refaire[x.refaire] || '') + '</div>' : '') + '</div>').join('');
   $('t-alertes').querySelectorAll('[data-aller]').forEach(l => { l.onclick = e => { e.preventDefault(); Fn_Onglet(l.dataset.aller); }; });
+  $('t-alertes').querySelectorAll('[data-refaire]').forEach(b => { b.onclick = () => Fn_RefaireCapture(b.dataset.refaire); });
   $('t-alertes').querySelectorAll('[data-ignorer]').forEach(l => { l.onclick = e => { e.preventDefault();
     Var_Etat.coursIgnores = [...new Set((Var_Etat.coursIgnores || []).concat(l.dataset.ignorer.split(',')))]; Fn_Sauver(); Fn_Rendre(); }; });
 }
