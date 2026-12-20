@@ -2604,7 +2604,9 @@ async function Fn_Gh(chemin, opt) {
   const jeton = Lire_Local(Cst_CleJeton);
   if (!jeton) throw new Error('accès GitHub non configuré');
   const o = opt || {};
-  const r = await fetch('https://api.github.com/repos/' + Fn_Reglages().depot + '/' + chemin, Object.assign({}, o, {
+  // cache 'no-store' (capture Bourso perdue, 20/12/2026) : GitHub autorise Chrome à resservir une réponse pendant 60 s ; la copie
+  // de l'état relisait ainsi un commit d'avant la capture, le croyait plus récent et le reprenait à la place de la capture.
+  const r = await fetch('https://api.github.com/repos/' + Fn_Reglages().depot + '/' + chemin, Object.assign({ cache: 'no-store' }, o, {
     headers: Object.assign({ Authorization: 'Bearer ' + jeton, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }, o.headers || {}) }));
   if (r.status === 401) throw new Error('clé d’accès GitHub refusée ou expirée');
   if (r.status === 403) throw new Error('clé d’accès GitHub sans le droit nécessaire (Contents : lecture et écriture)');
