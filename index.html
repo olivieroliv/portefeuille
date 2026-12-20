@@ -548,9 +548,26 @@ function Fn_Controle(cap) {
    ===SMART-BOURSO v1 <secondes>=== / ===POSITIONS=== / écrans / ===MOUVEMENTS=== / écrans / ===FIN===
    Une position : « NOM⏎MONTANT euros⏎COURS euros⏎±VAR⏎%⏎PRU euros⏎ / QTÉ », suivie de sa plus-value latente
    (« 1234,56 euros ») ; l'en-tête donne l'évaluation des titres, le solde espèces et la plus-value latente totale.
-   Les nombres séparent les milliers par une espace fine insécable (U+202F). */
+   Les nombres séparent les milliers par une espace fine insécable (U+202F).
+   BADGES (demande de l'utilisateur, 20/12/2026) : Bourso ajoute parfois une mention à une ligne (« Ass. Gén. » après la quantité :
+   assemblée générale à venir) ; la ligne entière était alors ignorée. Smart cherche donc le BLOC DE CHIFFRES (valeur, cours,
+   variation, %, PRU, quantité) où qu'il soit dans le texte, et ignore tout le reste ; le nom est la première ligne en MAJUSCULES
+   avant ce bloc (Bourso écrit les noms en capitales, pas ses badges), à défaut la première ligne. */
 const Cst_NbBourso = '[+\\-−]?\\d[\\d\\s\\u00a0\\u202f]*(?:,\\d+)?';
-const Cst_ReLigneBourso = new RegExp('^(.+)\\n(' + Cst_NbBourso + ') euros\\n(' + Cst_NbBourso + ') euros\\n([+\\-−]?[\\d,]+)\\n%\\n(' + Cst_NbBourso + ') euros\\n\\s*/\\s*([\\d\\s\\u00a0\\u202f]+)$');
+const Cst_NbBoursoLigne = '[+\\-−]?\\d[\\d \\u00a0\\u202f]*(?:,\\d+)?';   // sans retour à la ligne : un chiffre d'un badge ne s'y colle pas
+const Cst_ReBlocBourso = new RegExp('(?:^|\\n)\\s*(' + Cst_NbBoursoLigne + ') euros\\n(' + Cst_NbBoursoLigne + ') euros\\n([+\\-−]?[\\d,]+)\\n%\\n('
+  + Cst_NbBoursoLigne + ') euros\\n[ \\u00a0\\u202f]*/[ \\u00a0\\u202f]*(\\d[\\d \\u00a0\\u202f]*)(?=\\s|$)');
+// Une ligne de position : { nom, valeur, cours, varJour, pru, qte } ; null si le texte n'en est pas une.
+function Fn_LigneBourso(x) {
+  const m = Cst_ReBlocBourso.exec(x);
+  if (!m) return null;
+  const avant = x.slice(0, m.index).split('\n').map(l => l.trim()).filter(Boolean);
+  const nom = avant.find(l => /\p{L}/u.test(l) && l === l.toUpperCase()) || avant[0];
+  if (!nom) return null;
+  return { nom, valeur: Fn_Nombre(m[1]), cours: Fn_Nombre(m[2]), varJour: Fn_Nombre(m[3]), pru: Fn_Nombre(m[4]), qte: Number(m[5].replace(/[\s  ]/g, '')) };
+}
+// Un texte qui a l'allure d'une ligne de position (montants en euros et une ligne « % ») : sert à signaler une ligne non comprise.
+const Fn_AllureLigneBourso = x => /euros/.test(x) && /(^|\n)\s*%\s*(\n|$)/.test(x);
 // Les valeurs d'un écran, dans l'ordre (une ligne JSON de MacroDroid ; à défaut de JSON valide, lues une à une).
 function Fn_ValeursEcran(l) {
   try { const o = JSON.parse(l); if (o && typeof o === 'object') return Object.values(o).map(String); } catch (e) { /* lecture une à une */ }
@@ -577,7 +594,7 @@ function Fn_LireCaptureBourso(texte) {
   if (!mH) return { erreur: 'Ce texte n’est pas une capture Bourso (en-tête ===SMART-BOURSO absent).' };
   const part = nom => { const m = new RegExp('===' + nom + '===\\n([\\s\\S]*?)\\n?===(?:MOUVEMENTS|FIN)===').exec(t); return m ? m[1].split('\n').filter(l => l.trim()) : []; };
   const ecransPos = part('POSITIONS'), ecransMv = part('MOUVEMENTS');
-  const positions = new Map(), mouvements = new Map(); let titres = null, especes = null, plLatTotal = null;
+  const positions = new Map(), mouvements = new Map(), incomprises = new Set(); let titres = null, especes = null, plLatTotal = null;
   ecransPos.forEach(l => {
     const v = Fn_ValeursEcran(l);
     v.forEach((x, i) => {
@@ -585,12 +602,15 @@ function Fn_LireCaptureBourso(texte) {
       if ((m = /valuation titres,\s*([\d\s  ]+,\d+)/.exec(x))) titres = Fn_Nombre(m[1]);
       else if ((m = /Solde Esp\S*ces disponible[^,]*,\s*([+\-−]?[\d\s  ]+,\d+)/.exec(x))) especes = Fn_Nombre(m[1]);
       else if ((m = /values latentes,\s*([+\-−]?[\d\s  ]+,\d+)/.exec(x))) plLatTotal = Fn_Nombre(m[1]);
-      else if ((m = Cst_ReLigneBourso.exec(x))) {
-        const nom = m[1].trim(), qte = Number(m[6].replace(/[\s  ]/g, '')), valeur = Fn_Nombre(m[2]), cours = Fn_Nombre(m[3]), pru = Fn_Nombre(m[5]);
+      else if ((m = Fn_LigneBourso(x))) {
+        const { nom, qte, valeur, cours, pru } = m;
         const suite = new RegExp('^(' + Cst_NbBourso + ') euros$').exec(v[i + 1] || '');
         const plLat = suite ? Fn_Nombre(suite[1]) : (valeur != null && pru != null ? valeur - qte * pru : null);
         if (!positions.has(nom) || (suite && positions.get(nom).plLatCalculee))
-          positions.set(nom, { nom, qte, cours, valeur, pru, varJour: Fn_Nombre(m[4]), plLat, plLatCalculee: !suite, dev: 'EUR', courtier: 'B' });
+          positions.set(nom, { nom, qte, cours, valeur, pru, varJour: m.varJour, plLat, plLatCalculee: !suite, dev: 'EUR', courtier: 'B' });
+      } else if (Fn_AllureLigneBourso(x)) {
+        const l1 = x.split('\n').map(y => y.trim()).filter(Boolean);
+        incomprises.add(l1.find(y => /\p{L}/u.test(y) && y === y.toUpperCase()) || l1[0]);
       }
     });
   });
@@ -600,7 +620,9 @@ function Fn_LireCaptureBourso(texte) {
   }));
   const pos = [...positions.values()].map(p => { delete p.plLatCalculee; return p; });
   const somme = pos.reduce((s, p) => s + (p.valeur || 0), 0);
-  return { ts: Number(mH[1]) * 1000, positions: pos, titres, especes, plLat: plLatTotal, mouvements: [...mouvements.values()],
+  // Lignes non comprises : pas celles qu'un autre écran a permis de lire (une ligne coupée au bord de l'écran, par exemple).
+  const nonLues = [...incomprises].filter(n => !positions.has(n));
+  return { ts: Number(mH[1]) * 1000, positions: pos, nonLues, titres, especes, plLat: plLatTotal, mouvements: [...mouvements.values()],
     controle: { somme, ecran: titres, ecart: titres != null ? somme - titres : null, ecrans: ecransPos.length, ecransMv: ecransMv.length } };
 }
 /* TEXTE D'UN PDF, LIGNE PAR LIGNE. pdf.js rend des morceaux de texte placés (x, y) ; on les regroupe par ligne
@@ -1625,7 +1647,7 @@ function Fn_IntegrerBourso(texte, source) {
   if (cap.erreur) return { ok: false, bourso: true, message: cap.erreur };
   if (!cap.positions.length) return { ok: false, bourso: true, message: 'Aucune ligne lue : le compte-titres n’était pas à l’écran ?' };
   const b = Var_Etat.bourso = Var_Etat.bourso || { captures: [], mouvements: [] };
-  const enr = { ts: cap.ts, positions: cap.positions, titres: cap.titres, especes: cap.especes, plLat: cap.plLat, controle: cap.controle, source: source || 'macro' };
+  const enr = { ts: cap.ts, positions: cap.positions, nonLues: cap.nonLues, titres: cap.titres, especes: cap.especes, plLat: cap.plLat, controle: cap.controle, source: source || 'macro' };
   const i = b.captures.findIndex(c => c.ts === cap.ts);
   if (i >= 0) b.captures[i] = enr; else b.captures.push(enr);
   b.captures.sort((x, y) => x.ts - y.ts);
@@ -1762,8 +1784,9 @@ function Fn_BilanBourso(r, ajout) {
   Fn_NoteReception(complet ? 'ok' : 'warn', '<b>Capture Bourso du ' + Fn_Esc(Fmt_DateHeure(c.ts)) + ' intégrée</b> — ' + c.positions.length + ' ligne(s)'
     + (complet ? ', somme des lignes = évaluation des titres.'
       : k.ecran == null ? '. L’évaluation des titres n’a pas été lue (le haut du compte-titres n’était pas à l’écran) : impossible de vérifier qu’il ne manque pas de ligne.'
-      : '. <b>Il manque des lignes</b> : somme ' + Fn_Esc(Fmt_Eur(k.somme, 2)) + ' pour ' + Fn_Esc(Fmt_Eur(k.ecran, 2)) + ' à l’écran. Relance la capture et, '
-        + 'pendant les 5 secondes de lecture, fais glisser la liste jusqu’à la dernière ligne.')
+      : '. <b>Il manque des lignes</b> : somme ' + Fn_Esc(Fmt_Eur(k.somme, 2)) + ' pour ' + Fn_Esc(Fmt_Eur(k.ecran, 2)) + ' à l’écran. '
+        + ((c.nonLues || []).length ? 'Ligne(s) vue(s) mais non comprise(s) par Smart : <b>' + c.nonLues.map(Fn_Esc).join(', ') + '</b> — refaire la capture n’y changera rien.'
+          : 'Relance la capture et, pendant les 5 secondes de lecture, fais glisser la liste jusqu’à la dernière ligne.'))
     + (r.lus ? ' ' + r.lus + ' mouvement(s) lu(s), dont ' + r.nouveaux + ' nouveau(x).' : ''), ajout, 'B');
 }
 // ajout : la note s'ajoute à la précédente (capture DEGIRO puis Bourso) au lieu de la remplacer.
@@ -2408,7 +2431,12 @@ function Fn_Avertissements() {
   if (cd) { const a = Fn_Alertes(cd).filter(x => !(veille && /^somme des lignes/.test(x))); if (a.length) ajout('warn', 'Captures', 'Capture DEGIRO du ' + Fn_Esc(Fmt_DateHeure(cd.ts)) + ' à vérifier',
     'La capture lue ne tombe pas tout à fait juste : ' + Fn_Esc(a.join(' ; ')) + '. Le plus souvent, l’appli DEGIRO n’avait pas encore rafraîchi toutes ses lignes au moment de la lecture.',
     'Appuie sur « Refaire la capture DEGIRO », puis mets DEGIRO au premier plan : la macro refait seulement cette capture, sans rouvrir l’appli.', 'accueil', 'degiro'); }
-  if (cb && !Fn_BoursoComplete(cb)) ajout('warn', 'Captures', 'Capture Bourso du ' + Fn_Esc(Fmt_DateHeure(cb.ts)) + ' incomplète',
+  // Ligne vue mais pas comprise (forme nouvelle dans l'appli Bourso) : la refaire ne changerait rien, il faut corriger la lecture.
+  const nlB = cb && !Fn_BoursoComplete(cb) ? cb.nonLues || [] : [];
+  if (nlB.length) ajout('warn', 'Captures', 'Capture Bourso du ' + Fn_Esc(Fmt_DateHeure(cb.ts)) + ' : ' + nlB.length + ' ligne(s) non comprise(s) : ' + nlB.map(Fn_Esc).join(', '),
+    'Ces lignes ont bien été lues à l’écran, mais l’appli Bourso les affiche sous une forme que Smart ne sait pas encore lire (une mention en plus, par exemple). '
+    + 'Elles manquent dans tes totaux Bourso.', 'Refaire la capture n’y changera rien : dis-le, pour que la lecture de Smart soit corrigée.', null);
+  else if (cb && !Fn_BoursoComplete(cb)) ajout('warn', 'Captures', 'Capture Bourso du ' + Fn_Esc(Fmt_DateHeure(cb.ts)) + ' incomplète',
     'La somme des lignes lues ne donne pas l’« Évaluation titres » affichée par Bourso : une ou plusieurs lignes n’ont pas été lues pendant les 5 secondes de lecture.',
     'Appuie sur « Refaire la capture Bourso », puis mets BoursoBank au premier plan et fais glisser la liste jusqu’à la dernière ligne pendant les 5 secondes : '
     + 'la macro refait seulement cette capture, sans rouvrir l’appli.', 'accueil', 'bourso');
