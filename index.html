@@ -1936,15 +1936,38 @@ function Fn_RendreSynthese(k) {
 /* BOUTON « METTRE À JOUR LES COURS » : seul le téléphone obtient les cours de Yahoo. La page appelle le serveur HTTP de MacroDroid sur
    ce même téléphone (127.0.0.1:8080/smart_cours, déclencheur de la macro « Smart - cours ») ; la macro dépose les cours, le robot les
    range, et la page les recharge d'elle-même (Fn_SuivreCours). Ailleurs (autre téléphone, PC), rien ne répond : le widget Smart-Cours. */
-let Var_MajCours = '';
+/* PASSAGE RAPIDE (demande de l'utilisateur, 25/12/2026) : marchés ouverts (en semaine, de 9 h à 22 h à Paris), le bouton lance
+   « Smart - cours rapide » (127.0.0.1:8080/smart_cours_rapide) : cours du moment des actions détenues, 20 par demande à Yahoo, rangés
+   par le robot sans rien d'autre — moins d'une minute au lieu de 5. Le reste du temps, la macro complète, comme avant (clôtures).
+   Après l'appui, la page regarde toutes les 10 s si le robot a publié (au lieu de toutes les 2 minutes). */
+const Cst_HeureParis = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', weekday: 'short', hour: 'numeric', hourCycle: 'h23' });
+function Fn_MarcheOuvert(d) {
+  const p = {}; Cst_HeureParis.formatToParts(d || new Date()).forEach(x => { p[x.type] = x.value; });
+  return !/^(Sat|Sun)$/.test(p.weekday) && +p.hour >= 9 && +p.hour < 22;
+}
+let Var_MajCours = '', Var_Guet = null;
+function Fn_GuetterCours(minutes) {
+  clearInterval(Var_Guet);
+  const fin = Date.now() + minutes * 60000, sha0 = Var_Cours.sha;
+  Var_Guet = setInterval(async () => {
+    if (Date.now() > fin || Var_Cours.sha !== sha0) { clearInterval(Var_Guet); return; }
+    if (document.hidden || Var_Cours.enCours || !Lire_Local(Cst_CleJeton)) return;
+    try { const b = await Fn_Gh('branches/donnees'); if (b && (await b.json()).commit.sha !== Var_Cours.sha) { clearInterval(Var_Guet); Fn_ChargerCours(false); } }
+    catch (e) { /* réseau coupé : tour suivant */ }
+  }, 10000);
+}
 async function Fn_LancerCours() {
   const dire = m => { Var_MajCours = m; if ($('maj-cours-etat')) $('maj-cours-etat').textContent = m; };
+  const rapide = Fn_MarcheOuvert();
   dire('Lancement…');
   const ctl = new AbortController(), minuteur = setTimeout(() => ctl.abort(), 8000);
   try {
-    await fetch('http://127.0.0.1:8080/smart_cours', { mode: 'no-cors', cache: 'no-store', signal: ctl.signal });
-    dire('Macro « Smart - cours » lancée : les nouveaux cours arrivent dans 5 minutes environ, la page se met à jour toute seule.');
+    await fetch('http://127.0.0.1:8080/' + (rapide ? 'smart_cours_rapide' : 'smart_cours'), { mode: 'no-cors', cache: 'no-store', signal: ctl.signal });
+    dire(rapide ? 'Macro « Smart - cours rapide » lancée : les cours du moment arrivent en moins d’une minute, la page se met à jour toute seule.'
+      : 'Macro « Smart - cours » lancée : les nouveaux cours arrivent dans 5 minutes environ, la page se met à jour toute seule.');
+    Fn_GuetterCours(rapide ? 3 : 10);
   } catch (e) {
+    if (e.name === 'AbortError') Fn_GuetterCours(10);
     dire(e.name === 'AbortError' ? 'Demande envoyée sans réponse du téléphone : si rien ne change d’ici 10 minutes, appuie sur le widget Smart-Cours.'
       : 'Pas de réponse de MacroDroid : ce bouton ne marche que sur le téléphone de la macro (serveur HTTP de MacroDroid activé). Sinon, appuie sur le widget Smart-Cours.');
   } finally { clearTimeout(minuteur); }
@@ -2401,7 +2424,8 @@ function Fn_Avertissements() {
     ajout('info', 'Cours', 'Dernière mise à jour des cours : ' + Fn_Esc(Fmt_DateHeure(Date.parse(idx.maj))),
       'Chaque soir de semaine à 22 h 30, et quand tu appuies sur le widget Smart-Cours, ton téléphone (macro « Smart - cours ») demande les cours à Yahoo et les dépose sur GitHub, où le robot les range. '
       + (idx.series || []).length + ' actions ont aujourd’hui leurs cours.' + (tel ? ' Au dernier passage' + (tel.recu ? ', le ' + Fn_Esc(Fmt_DateHeure(Date.parse(tel.recu))) : '')
-        + ', le téléphone a rapporté ' + tel.ok + ' cours.' : ''),
+        + (tel.rapide ? ', passage rapide (bouton « Mettre à jour les cours », marchés ouverts) : cours du moment des actions détenues, en '
+          + tel.ok + ' demande(s) groupée(s).' : ', le téléphone a rapporté ' + tel.ok + ' cours.') : ''),
       'Rien : c’est une information.', null);
     const lignes = Fn_LignesMemo();
     // Une action déclarée « ignorée » (lien ci-dessous) n'est plus signalée ; taper son symbole dans Réglages → Cours la fait revenir.
